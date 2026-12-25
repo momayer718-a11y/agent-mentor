@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.tools/
+*.sqlite*
+.env*
+.DS_Store
+
+.agent-mentor/
+feishu.json
+scope.json
+*.jsonl
+*.jsonl.zst
+*.log
+*.pem
+*.key

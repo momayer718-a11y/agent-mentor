@@ -1,0 +1,1 @@
+{"name":"agent-mentor","version":"0.2.0","description":"教师工作会话索引、飞书教学应用配置及课程预览","skills":"./skills/","interface":{"displayName":"Agent Mentor","shortDescription":"配置飞书教学助手和教师私有索引"}}
