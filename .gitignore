@@ -13,3 +13,7 @@ scope.json
 *.log
 *.pem
 *.key
+course.json
+approval
+*.sqlite-*
+trial-event.json
