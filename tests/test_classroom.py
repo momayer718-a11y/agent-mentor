@@ -15,6 +15,7 @@ import archive
 
 class Classroom(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(archive.selection, "registry", return_value=({}, {}, {})))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()

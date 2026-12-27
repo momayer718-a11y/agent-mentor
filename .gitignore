@@ -17,3 +17,6 @@ course.json
 approval
 *.sqlite-*
 trial-event.json
+resident.json
+local.agent-mentor.classroom.plist
+.ruff_cache/

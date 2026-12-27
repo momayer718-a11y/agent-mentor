@@ -4,14 +4,24 @@ import hashlib
 import json
 import re
 import time
-from pathlib import Path
 from itertools import islice
+from pathlib import Path
+
 import archive
 from desktop import require
+from selection import atomic
 from setup_feishu import HOME, call
 
 FILE = HOME / "course.json"
 STAMP = HOME / "approval"
+UNTIL_REVOKED = "until_revoked"
+
+
+def current(c):
+    expiry = c["expires"]
+    return expiry == UNTIL_REVOKED or (
+        type(expiry) in (int, float) and expiry > time.time()
+    )
 
 
 def digest(obj):
@@ -63,7 +73,9 @@ def extract(source):
                 "主会话身份不匹配",
             )
             if (archive.HOME / "scope.json").exists():
-                require(archive.allowed(cwd, archive.policy()), "该目录已被排除")
+                require(
+                    archive.allowed_source(kind, p, archive.policy()), "该目录已被排除"
+                )
             with archive.reader(p) as f:
                 r = json.loads(
                     next(islice(f, source["line"] - 1, source["line"]), "null")
@@ -115,11 +127,11 @@ def extract(source):
     return dict(title=source["title"], kind=kind, text=text)
 
 
-def snapshot():
+def snapshot(*, until_revoked=False):
     c = json.loads(FILE.read_text())
-    require(
-        c["expires"] > time.time() and c["sources"] and c["users"], "课程过期或为空"
-    )
+    if until_revoked:
+        c["expires"] = UNTIL_REVOKED
+    require(current(c) and c["sources"] and c["users"], "课程过期或为空")
     require(
         len(c["sources"]) <= 1000 and len(set(c["users"])) == len(c["users"]),
         "课程配置无效",
@@ -128,10 +140,12 @@ def snapshot():
     return c, docs, digest([c, docs])
 
 
-def release(expected=None):
-    c, docs, version = snapshot()
+def release(expected=None, *, until_revoked=False):
+    c, docs, version = snapshot(until_revoked=until_revoked)
     if expected:
         require(version == expected, "材料或授权已变化，请重新审阅")
+        if until_revoked:
+            atomic(FILE, c)
         STAMP.write_text(version)
     else:
         print(

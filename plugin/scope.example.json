@@ -1,1 +1,7 @@
-{"mode":"allow_only","include":[],"exclude":[],"subagents":false}
+{
+  "mode": "allow_only",
+  "include": [],
+  "exclude": [],
+  "projects": {},
+  "subagents": true
+}

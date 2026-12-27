@@ -1,6 +1,6 @@
-# Agent Mentor · 0.3.0
+# Agent Mentor · 0.4.0
 
-macOS 教学插件。把获准的 Codex、Claude Code 历史消息和文档片段组成课程，在独立 Codex 项目中回答飞书群内的 @ 提问，并引用原消息回复。
+macOS 教学插件。自动增量索引本机工作会话，按项目或工作区排除。把获准的 Codex、Claude Code 历史消息和文档片段组成课程，在独立 Codex 项目中回答飞书群内的 @ 提问，并引用原消息回复。
 
 ## 从 GitHub 安装
 
@@ -22,6 +22,52 @@ cd agent-mentor
 4. 确认机器人能力已启用，核对应用名称与头像。安全设置中打开「刷新 user_access_token」。事件与回调中选择长连接，订阅 im.message.receive_v1。若控制台要求先建立连接，在专用 profile 创建后另开终端运行 lark-cli --profile agent-mentor event consume im.message.receive_v1 --as bot --timeout 2m，连接验证后停止。此时不要将应用加入真实群。设置可用范围、创建版本并发布。
 5. 终端回车后检查已发布版本，再弹出教师 OAuth。CLI 自动附加 offline_access。审批未完成可重新运行「配置飞书.command」。自检通过后仍需单独核验授权文件、目标群、长连接及真实回复。安装流程不会加入群、改文档权限或试发消息。
 
+## 先划定教师私库范围
+
+下面的命令从仓库根目录运行。安装插件不会自动读取所有会话。先盘点项目和目录，再选择全量排除模式或仅包含模式。盘点仅读取识别会话所需的元数据。
+
+```sh
+python3.14 -B plugin/mentor.py projects
+python3.14 -B plugin/mentor.py inventory
+python3.14 -B plugin/mentor.py scope --mode all_except --subagents
+python3.14 -B plugin/mentor.py scope --mode all_except --subagents --apply
+python3.14 -B plugin/mentor.py coverage
+```
+
+`scope` 默认预览。加 `--apply` 才保存到 `~/.agent-mentor/scope.json` 并立即同步。全量模式包含以后新增的项目与工作区。可以在首次启用时就加以下排除选项，也能随时追加或撤销，已有的其他规则会保留。
+
+```sh
+# 一次排除多个项目或目录时，重复传相应参数。示例名称和目录需替换。
+python3.14 -B plugin/mentor.py scope --exclude-project '个人笔记' --exclude "$HOME/私人资料" --apply
+python3.14 -B plugin/mentor.py scope --restore-project '个人笔记' --restore "$HOME/私人资料" --apply
+# 只收指定工作区，忽略子任务。用 --uninclude 移除某个包含项。
+python3.14 -B plugin/mentor.py scope --mode allow_only --include "$HOME/工作" --no-subagents --apply
+```
+
+- 项目使用桌面 Codex 的项目 ID 或唯一名称，重名请传完整 ID。记录项目 ID 和当时的根目录，后续也检查当前绑定的根目录。没有项目归属的会话按工作目录识别。Claude Code 按工作目录识别。目录包含下级目录，排除优先。若多个项目共用被排除的根目录，该目录下的会话都会排除。
+- 默认屏蔽 Mentor 数据目录、插件目录、Agent Mentor 和 Mentor Classroom 项目及同名工作区、疑似含密钥的目录。已识别的分叉及子任务继承父级排除，找不到父级的子任务、跨入排除目录的会话暂停接入。子任务可用 `--subagents` 重新开启。
+- 扫描 Codex 的 sessions、archived_sessions 和 Claude Code 的 projects，支持 JSONL 和 Zstandard 压缩文件。索引可见问答、工具名及可识别的执行状态。跳过系统消息、推理、工具参数和原始输出。相同来源与会话 ID 只计一次，查询会合并重复命中。
+- 未改动文件跳过正文。追加写入校验旧前缀后只解析新记录。截断、替换、改写或变化的压缩文件按文件重建。删除或被排除的资料会从检索中清除。范围改变而同步尚未完成时，旧索引不会返回搜索结果。工作中的半行、异常格式或超长记录会隔离该文件，后续同步自动复查。
+- `coverage` 显示上次扫描。用 `sessions`、`covered`、`excluded_sessions`、`failed_sessions` 区分会话总数、覆盖、排除和失败。另看 `failed`（含无法识别元数据的文件）、`registry_unmatched`（登记库有记录但未发现同 ID 文件）、`scope_current`（本地规则是否已同步）。文件数可高于会话数。索引记录数包含工具执行信息。
+
+## 登录后常驻
+
+只需后台同步私库时，可以直接运行 `python3.14 -B plugin/mentor.py service install --listen off --interval 60`。需要群答疑时，先完成下方课程审阅、批准和演练，并停止前台监听。三种模式共用一个当前用户服务，安装会替换原模式。
+
+```sh
+# 仅在有持续群回复授权时运行
+python3.14 -B plugin/mentor.py service install --listen reply --interval 60
+python3.14 -B plugin/mentor.py service status
+python3.14 -B plugin/mentor.py service restart
+# 停止并移除登录启动项，保留本机私库和课程
+python3.14 -B plugin/mentor.py service stop
+```
+
+- `off` 只同步。置为 `receive` 时只记录命中已批准群、发言者和真实 @ 的事件状态，不推理、不回复。置为 `reply` 才会使用已批准课程回复。需要持续使用同一批材料时，先运行 `review --until-revoked`，核对群、成员和全部内容，再运行 `approve --until-revoked --digest REVIEW_DIGEST`。不带此选项时保留已有期限。
+- macOS 当前用户登录时由 launchd 启动，服务名为 `local.agent-mentor.classroom`。运行代码独立保存在本机数据目录的 runtime 下。每次同步完成后默认等待 60 秒，支持 10 至 86400 秒。索引和监听互相独立。进程异常退出会重启，网络异常时按退避间隔重连。关机、退出登录、休眠和断网会影响在线接收，不补发离线期间的消息。
+- 查看 `service status` 的 `running`、`live.listener` 和 `live.indexer`。正常连接为 `subscribed`，索引为 `syncing` 或 `waiting`。进程存在但心跳过期不会显示 `live`。若出现 `partial`，查 `coverage` 的文件错误与未匹配数。已批准的群、成员、材料或期限变化会阻止按原授权发送。`awaiting_approval` 表示暂停监听，请核实并重新审阅、批准和绑定。使用 `revoke` 撤销后，私库仍可继续同步。
+- 更换课程、升级插件、移动 CLI 路径后重新执行 `service install`，用新代码和批准版本重新绑定。`restart` 沿用已安装的版本与模式。macOS 需允许后台进程访问所选来源。课程材料放在不可访问的位置时请检查本机隐私设置。
+
 ## 飞书群内问答
 
 教学服务默认关闭。只使用 Mentor 的应用身份接收与回复。学员在飞书客户端手动 @ 即可，不需要给插件代用户发信权限。机器人需已加入内部测试群，开通应用身份的群信息、成员读取、群内 @、机器人发送等权限，并完成长连接事件订阅。完整的教师 OAuth 诊断和机器人收发分开，本地材料的群答疑不依赖用户令牌。
@@ -39,7 +85,7 @@ python3.14 -B plugin/mentor.py review
 ```
 
 - classroom 自动注册独立的 Mentor Classroom 项目并记录成员清单。首版一个 MENTOR_HOME 绑定一个群，要求所有成员均获授权，群里只有一名机器人。成员变化需要重新核验和审阅。
-- search 依赖下方的教师私库同步。已知消息编号时也可直接选取主会话。--line 是 JSONL 的消息行号，--range 是该消息内的可见文本行号，两者均从 1 开始，结束行也包含在内。Claude Code 用 --kind claude。文档支持 Markdown 和 TXT。
+- search 依赖上方的教师私库同步。已知消息编号时也可直接选取主会话。--line 是 JSONL 的消息行号，--range 是该消息内的可见文本行号，两者均从 1 开始，结束行也包含在内。Claude Code 用 --kind claude。文档支持 Markdown 和 TXT。
 - 可选用 add --kind feishu --doc DOC_TOKEN --range 2-4 --title 教材，引入专用机器人有权查看且可改编和分发的飞书文档。范围基于 CLI 返回的 Markdown 行号。原件受限时应先制作获准的教学版本。请勿把私密信息写入标题。
 - review 输出实际片段及版本摘要。核对允许交给模型和目标群的材料、受众及期限。申请权限不等同于获得传播许可。课程配置在 ~/.agent-mentor/course.json，需更换来源时先 revoke，再修改配置并重新审阅。
 
@@ -75,11 +121,13 @@ approve 只接受刚核对的版本。rehearse 使用模拟事件和虚拟消息
 | search --query '关键词' | 返回匹配的教师私有片段与原始行号 |
 | preview | 使用 demo.json 模拟一次获准课程的群答疑，不访问教师库或飞书 |
 
-先在 ~/.agent-mentor 创建权限为 700 的目录，将 plugin/scope.example.json 复制到其中并改名为 scope.json。include 和 exclude 使用绝对目录，allow_only 只允许包含项，all_except 会覆盖两种客户端内除排除项外的所有目录。子任务默认关闭，可显式开启 subagents。更改后重新 sync。MENTOR_HOME 可指定独立数据目录，CODEX_HOME 和 CLAUDE_CONFIG_DIR 指定各自的来源根。禁止将索引放到同步盘或项目内。
+推荐用 scope 管理规则。若手动编辑，可参考 plugin/scope.example.json。修改后运行 sync。MENTOR_HOME 可指定独立数据目录，CODEX_HOME 和 CLAUDE_CONFIG_DIR 指定各自的来源根。禁止将索引放到同步盘或项目内。
 
 ## 当前边界
 
-目录按真实路径筛选，还未绑定桌面项目 ID。子任务和分叉未建立跨会话继承关系。当前按文件增量，初版只索引可见的用户和助手文本，工具结果、跨客户端证据合并、自动生成教材和后台常驻暂未实现。SQLite 依赖本机文件权限与磁盘保护，基础遮盖无法识别所有敏感信息。旧内容需重新 sync 才会从索引逻辑删除。请先用测试目录，勿把私库当作群答疑来源。
+教师私库保存在本机 SQLite 明文数据库，依赖文件权限和磁盘保护。基础遮盖无法识别所有敏感内容，移除记录不代表取证级擦除。项目归属依赖当前本地登记表和日志元数据，无法推断从未记录的项目关联。升级自旧版本时首次同步会从原文件重建缓存。群问答只检索逐段审阅的教材，不向学员开放教师私库，也不自动把新会话、飞书文档或工具输出发布到群。
+
+在仓库根运行 `python3.14 -B -m unittest discover -s tests` 即可离线验证索引、范围变更、群消息过滤、监听和回执。
 
 ## 权限依据
 

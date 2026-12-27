@@ -72,6 +72,7 @@ class Install(unittest.TestCase):
 
 class Archive(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(ar.selection,'registry',return_value=({}, {}, {})))
         t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup)
         self.root=Path(t.name)
         for k,v in [('HOME',self.root/'state'),('sources',lambda:[('codex',self.root/'c'),('claude',self.root/'a')])]:

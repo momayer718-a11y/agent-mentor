@@ -8,8 +8,9 @@ import subprocess
 import threading
 import time
 import uuid
-from pathlib import Path
 from contextlib import contextmanager
+from pathlib import Path
+
 from setup_feishu import HOME
 
 WORKSPACE = HOME / "classroom"
@@ -81,7 +82,7 @@ def server():
             call(
                 "initialize",
                 clientInfo=dict(
-                    name="agent_mentor", title="Agent Mentor", version="0.3.0"
+                    name="agent_mentor", title="Agent Mentor", version="0.4.0"
                 ),
                 capabilities=dict(experimentalApi=True),
             )

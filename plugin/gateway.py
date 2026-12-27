@@ -1,20 +1,28 @@
-"""Bounded Feishu ingress, persistent one-shot delivery and receipts."""
+"""Scoped Feishu event subscription, one delivery per message and receipts."""
 
 import fcntl
 import json
+import queue
 import re
 import sqlite3
 import subprocess
+import threading
 import time
+
 import course
 import desktop
 from desktop import require
-from setup_feishu import HOME, CONFIG, PROFILE, cli, call, profile_id, EVENT
+from setup_feishu import CONFIG, EVENT, HOME, PROFILE, call, cli, profile_id
+
+
+class ApprovalChanged(ValueError):
+    """The application, audience, or approved course needs review."""
 
 
 def identity(c):
     app = json.loads(CONFIG.read_text())["app_id"]
-    require(app == profile_id() == c["app"], "飞书应用不匹配")
+    if app != profile_id() or app != c["app"]:
+        raise ApprovalChanged("飞书应用不匹配")
     return call("api", "GET", "/open-apis/bot/v3/info", "--as", "bot")["data"][
         "open_id"
     ]
@@ -27,11 +35,13 @@ def members(c):
     require(
         m.get("chat_id") == c["chat"]
         and not m.get("has_more")
-        and not m.get("truncations")
-        and {x["member_id"] for x in m["users"]} == set(c["users"])
-        and [b["app_id"] for b in m["bots"]] == [c["app"]],
-        "接收群成员已变化",
+        and not m.get("truncations"),
+        "无法核验完整群成员",
     )
+    if {x["member_id"] for x in m["users"]} != set(c["users"]) or [
+        b["app_id"] for b in m["bots"]
+    ] != [c["app"]]:
+        raise ApprovalChanged("接收群成员已变化")
 
 
 def question(c, bot, e):
@@ -65,6 +75,11 @@ def ledger():
         id TEXT PRIMARY KEY, status TEXT, version TEXT, created REAL,
         query TEXT, answer TEXT, audit TEXT, reply TEXT)""")
     db.execute("PRAGMA secure_delete=ON")
+    expire(db)
+    return db
+
+
+def expire(db):
     db.execute(
         "update jobs set status='expired',query=NULL,answer=NULL where created<? and status in ('queued','prepared','running')",
         (time.time() - 86400,),
@@ -73,7 +88,6 @@ def ledger():
         "update jobs set answer=NULL where created<? and status='sending'",
         (time.time() - 86400,),
     )
-    return db
 
 
 def reply_args(mid, answer):
@@ -177,8 +191,9 @@ def process(db, mid):
     return "sent"
 
 
-def accept(db, e):
+def accept(db, e, expected=None):
     c, _, ver = course.approved()
+    require(expected is None or expected == ver, "监听授权已改变")
     q = question(c, c["bot"], e)
     if not q:
         return "ignored"
@@ -192,37 +207,150 @@ def accept(db, e):
     return process(db, mid)
 
 
-def run(once=False):
+def handle(db, c, ver, event, mode):
+    if not question(c, c["bot"], event):
+        return "ignored"
+    binding(ver)
+    if mode == "receive":
+        members(c)
+        return "received"
+    require(mode == "reply", "未知监听模式")
+    return accept(db, event, expected=ver)
+
+
+def binding(expected):
+    try:
+        c, _, ver = course.approved()
+    except (FileNotFoundError, ValueError) as error:
+        if expected is None:
+            raise
+        raise ApprovalChanged("课程来源或授权待核对") from error
+    if expected is not None and expected != ver:
+        raise ApprovalChanged("课程变更后需要重新绑定服务")
+    return c, ver
+
+
+def run(once=False, *, mode="reply", expected=None, notify=None, stop=None):
+    stop = stop or threading.Event()
     with (HOME / "listener.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        c, _, ver = course.approved()
-        require(identity(c) == c["bot"], "机器人身份不匹配")
+        c, ver = binding(expected)
+        if identity(c) != c["bot"]:
+            raise ApprovalChanged("机器人身份不匹配")
         members(c)
-        db = ledger()
+        if notify:
+            notify(authorized_until=c["expires"], listener="connecting")
         args = [cli(), "--profile", PROFILE, "event", "consume", EVENT, "--as", "bot"]
         with subprocess.Popen(
-            args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+            args,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
         ) as p:
+            db = ledger()
+            inbox = queue.Queue(maxsize=100)
+            done = threading.Event()
+            connected = threading.Event()
+            last_change = time.monotonic()
+
+            def progress(**fields):
+                if notify:
+                    notify(**fields)
+                else:
+                    print(
+                        fields.get("listener") or fields.get("last_event"), flush=True
+                    )
+
+            def diagnostics():
+                nonlocal last_change
+                for line in p.stderr:
+                    if done.is_set():
+                        return
+                    if "[event] ready" in line or "websocket: connected" in line:
+                        connected.set()
+                        progress(listener="subscribed", listener_error=None)
+                    elif "disconnect" in line or "reconnecting" in line:
+                        if connected.is_set():
+                            last_change = time.monotonic()
+                        connected.clear()
+                        progress(listener="reconnecting")
+
+            def incoming():
+                try:
+                    for raw in p.stdout:
+                        if done.is_set():
+                            break
+                        try:
+                            event = json.loads(raw)
+                            if question(c, c["bot"], event):
+                                while not done.is_set():
+                                    try:
+                                        inbox.put(event, timeout=1)
+                                        break
+                                    except queue.Full:
+                                        pass
+                        except (ValueError, TypeError, AttributeError):
+                            progress(last_event="invalid_event")
+                finally:
+                    done.set()
+
+            readers = [
+                threading.Thread(target=fn, daemon=True)
+                for fn in (diagnostics, incoming)
+            ]
+            for t in readers:
+                t.start()
             try:
-                for line in p.stdout:
+                recheck = time.monotonic() + 60
+                check_members = time.monotonic() + 600
+                while not stop.is_set():
+                    if done.is_set() and inbox.empty():
+                        raise ValueError("飞书监听已断开")
+                    if not connected.is_set() and time.monotonic() - last_change > 90:
+                        raise TimeoutError("等待事件连接超时")
+                    if (
+                        not course.current(c)
+                        or not course.STAMP.exists()
+                        or course.STAMP.read_text() != ver
+                    ):
+                        raise ApprovalChanged("课程已过期或变更")
+                    if time.monotonic() >= recheck:
+                        binding(ver)
+                        expire(db)
+                        recheck = time.monotonic() + 60
+                    if time.monotonic() >= check_members:
+                        members(c)
+                        check_members = time.monotonic() + 600
                     try:
-                        e = json.loads(line)
-                        if not question(c, c["bot"], e):
-                            continue
-                        require(course.approved()[2] == ver, "需重启监听")
-                        status = accept(db, e)
-                        print(status, flush=True)
-                        if once and status == "sent":
+                        event = inbox.get(timeout=1)
+                    except queue.Empty:
+                        continue
+                    try:
+                        status = handle(db, c, ver, event, mode)
+                        progress(
+                            last_event=status, event_error=None, event_time=time.time()
+                        )
+                        if once and status in ("sent", "received"):
                             return
                     except Exception as error:
-                        print(
-                            "处理失败，请检查本地回执", type(error).__name__, flush=True
+                        progress(
+                            last_event="failed",
+                            event_error=type(error).__name__,
+                            event_time=time.time(),
                         )
-                        if once:
+                        if once or isinstance(error, ApprovalChanged):
                             raise
-                raise ValueError("飞书监听已断开")
             finally:
+                done.set()
                 p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+                for t in readers:
+                    t.join(2)
                 db.close()
 
 
@@ -253,7 +381,12 @@ def create_course(chat, model, days):
 
 
 def audit():
-    with ledger() as db:
+    path = HOME / "deliveries.sqlite"
+    if not path.exists():
+        return []
+    from contextlib import closing
+
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         return [
             dict(
                 message=mid,
