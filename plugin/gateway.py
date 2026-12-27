@@ -106,6 +106,27 @@ def reply_args(mid, answer):
     ]
 
 
+def answer_for(c, docs, query):
+    local = course.local_answer(query, docs)
+    if local:
+        text, refs = local
+        audit = dict(route="local")
+    else:
+        evidence = course.retrieve(query, docs)
+        if evidence:
+            result, audit = desktop.teach(c["project"], c["model"], query, evidence)
+        else:
+            result, audit = {"answer": "", "refs": []}, dict(route="unmatched")
+        text, refs = course.render(result, evidence), result["refs"]
+    require(course.clean(text) and len(text) <= 4200, "回答未通过外发检查")
+    audit.update(
+        refs=refs,
+        sources=[docs[i - 1]["kind"] for i in refs],
+        lessons=[docs[i - 1]["code"] for i in refs if docs[i - 1].get("code")],
+    )
+    return text, audit
+
+
 def rehearsal(query):
     """Simulate only the message. Never write a live delivery receipt."""
     c, docs, ver = course.approved()
@@ -125,11 +146,9 @@ def rehearsal(query):
     )
     q = question(c, c["bot"], event)
     require(q, "问题格式无效")
-    evidence = course.retrieve(q, docs)
-    require(evidence, "没有匹配材料")
-    result, receipt = desktop.teach(c["project"], c["model"], q, evidence)
-    text = course.render(result, evidence)
+    text, receipt = answer_for(c, docs, q)
     require(course.approved()[2] == ver, "材料已变更")
+    members(c)
     plan = call(*reply_args(mid, text), "--dry-run")
     api = plan["data"]["api"][0]
     require(
@@ -138,7 +157,7 @@ def rehearsal(query):
         and json.loads(api["body"]["content"])["text"] == text,
         "回复预检失败",
     )
-    return dict(status="dry_run", answer=text, refs=result["refs"], receipt=receipt)
+    return dict(status="dry_run", answer=text, refs=receipt["refs"], receipt=receipt)
 
 
 def reply(mid, answer):
@@ -159,19 +178,12 @@ def process(db, mid):
     require(identity(c) == c["bot"], "应用不匹配")
     members(c)
     if status == "queued":
-        evidence = course.retrieve(q, docs)
-        audit = {}
         if not db.execute(
             "update jobs set status='running' where id=? and status='queued'",
             (mid,),
         ).rowcount:
             return "duplicate"
-        if evidence:
-            result, audit = desktop.teach(c["project"], c["model"], q, evidence)
-        else:
-            result = {"answer": "", "refs": []}
-        answer = course.render(result, evidence)
-        audit.update(refs=result["refs"], sources=[x["kind"] for x in evidence])
+        answer, audit = answer_for(c, docs, q)
         db.execute(
             "update jobs set status='prepared',query=NULL,answer=?,audit=? where id=?",
             (answer, json.dumps(audit), mid),
@@ -239,7 +251,11 @@ def run(once=False, *, mode="reply", expected=None, notify=None, stop=None):
             raise ApprovalChanged("机器人身份不匹配")
         members(c)
         if notify:
-            notify(authorized_until=c["expires"], listener="connecting")
+            notify(
+                authorized_until=c["expires"],
+                listener="connecting",
+                lesson_edition=c.get("edition", "")[:12],
+            )
         args = [cli(), "--profile", PROFILE, "event", "consume", EVENT, "--as", "bot"]
         with subprocess.Popen(
             args,

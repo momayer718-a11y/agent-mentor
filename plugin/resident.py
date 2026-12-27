@@ -28,7 +28,7 @@ PLIST = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
 DOMAIN = f"gui/{os.getuid()}"
 TARGET = DOMAIN + "/" + LABEL
 STATUS = HOME / "resident.json"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 
 def launch(*args, check=True):
@@ -147,6 +147,8 @@ def manage(action, mode, interval):
         "permissions",
         "gateway",
         "course",
+        "knowledge",
+        "distill",
         "desktop",
     ):
         shutil.copyfile(HERE / (name + ".py"), stage / (name + ".py"))

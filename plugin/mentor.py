@@ -8,6 +8,7 @@ import sys
 import archive
 import course
 import gateway
+import knowledge
 import resident
 import selection
 from permissions import apply_url
@@ -32,6 +33,7 @@ def main():
             "scope",
             "coverage",
             "service",
+            "knowledge",
             "search",
             "preview",
             "classroom",
@@ -67,8 +69,28 @@ def main():
     p.add_argument("--message")
     p.add_argument("--once", action="store_true")
     p.add_argument(
-        "action", nargs="?", choices=["install", "restart", "stop", "status"]
+        "action",
+        nargs="?",
+        choices=[
+            "install",
+            "restart",
+            "stop",
+            "status",
+            "scan",
+            "report",
+            "inspect",
+            "find",
+            "lookup",
+            "template",
+            "build",
+            "trace",
+        ],
     )
+    p.add_argument("--batch", help="私有会话批次摘要")
+    p.add_argument(
+        "--edition", help="教材版本摘要，使用 none 可在审阅时移除课程中的经验库"
+    )
+    p.add_argument("--lesson", help="教师追溯课号")
     p.add_argument("--mode", choices=["all_except", "allow_only"])
     for key in (
         "include",
@@ -84,8 +106,20 @@ def main():
     p.add_argument("--interval", type=int)
     p.add_argument("--listen", choices=["off", "receive", "reply"])
     args = p.parse_args()
-    if args.command != "service" and args.action:
-        p.error("install、restart、status、stop 只适用于 service")
+    if args.action and args.command not in ("service", "knowledge"):
+        p.error("子命令只适用于 service 和 knowledge")
+    if args.command == "service" and args.action not in (
+        None,
+        "install",
+        "restart",
+        "stop",
+        "status",
+    ):
+        p.error("无效的服务操作")
+    if args.edition and args.command not in ("knowledge", "review", "approve"):
+        p.error("--edition 只适用于 knowledge、review 与 approve")
+    if (args.batch or args.lesson) and args.command != "knowledge":
+        p.error("--batch、--lesson 只适用于 knowledge")
     if (args.listen or args.interval is not None) and (args.command, args.action) != (
         "service",
         "install",
@@ -113,6 +147,8 @@ def main():
             args.listen,
             60 if args.interval is None else args.interval,
         )
+    if args.command == "knowledge":
+        data = knowledge.command(args)
     if args.command == "projects":
         data = archive.projects()
     if args.command == "coverage":
@@ -141,13 +177,15 @@ def main():
             args.doc,
         )
     if args.command == "review":
-        course.release(until_revoked=args.until_revoked)
+        course.release(until_revoked=args.until_revoked, edition=args.edition)
         return 0
     if args.command == "approve":
         if not args.digest:
             p.error("需指定 --digest")
         data = dict(
-            approved=course.release(args.digest, until_revoked=args.until_revoked)
+            approved=course.release(
+                args.digest, until_revoked=args.until_revoked, edition=args.edition
+            )
         )
     if args.command == "revoke":
         course.STAMP.unlink(missing_ok=True)
@@ -156,13 +194,10 @@ def main():
         if not args.query or not course.clean(args.query):
             p.error("请输入已脱敏问题")
         c, docs, v = course.approved()
-        hits = course.retrieve(args.query, docs)
-        if not hits:
-            return print("没有匹配材料")
-        result, audit = gateway.desktop.teach(
-            c["project"], c["model"], args.query, hits
-        )
-        data = dict(answer=course.render(result, hits), receipt=audit)
+        answer, audit = gateway.answer_for(c, docs, args.query)
+        if course.approved()[2] != v:
+            raise ValueError("课程已变化")
+        data = dict(answer=answer, receipt=audit)
     if args.command == "listen":
         gateway.run(args.once)
         return 0

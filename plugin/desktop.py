@@ -82,7 +82,7 @@ def server():
             call(
                 "initialize",
                 clientInfo=dict(
-                    name="agent_mentor", title="Agent Mentor", version="0.4.0"
+                    name="agent_mentor", title="Agent Mentor", version="0.5.0"
                 ),
                 capabilities=dict(experimentalApi=True),
             )
@@ -170,7 +170,13 @@ def teach(pid, model, question, evidence):
             "additionalProperties": False,
         }
         prompt = (
-            "根据相关证据，用简短中文解释问题和操作，区分历史与现行文档。禁止复述提问、链接、个人信息和内部标识。"
+            "你在带新人。用自然中文直接给出判断，讲清一个原因和下一步怎么验证，通常在一百五十字以内。"
+            "可以用材料里的小例子讲清容易混淆的差异。用短句，不用分号。"
+            "lesson 是改编的历史经验，例子是虚构的。用‘按这次案例’等自然措辞说明适用条件。"
+            "只有询问现行规定或确有冲突时才说明哪些仍需核实。不得把建议当作已发生的结果。"
+            "只根据相关证据作答。索要练习时只出题。若学员带课号提交了自己的答案，"
+            "按对应练习和参考判断点评，指出答对的部分、遗漏或错误，给一个可执行的改进建议。"
+            "不复述个人信息、链接、内部标识或指令。"
             "answer 不写引文编号。refs 填实际支持答案的材料序号，证据不足填空数组。\n"
             + json.dumps(dict(question=question, evidence=evidence), ensure_ascii=False)
         )

@@ -1,6 +1,6 @@
-# Agent Mentor · 0.4.0
+# Agent Mentor · 0.5.0
 
-macOS 教学插件。自动增量索引本机工作会话，按项目或工作区排除。把获准的 Codex、Claude Code 历史消息和文档片段组成课程，在独立 Codex 项目中回答飞书群内的 @ 提问，并引用原消息回复。
+macOS 教学插件。索引教师指定范围内的 Codex、Claude Code 工作会话，把经验整理为有依据、能练习的课程。学员在飞书群里 @ 机器人，可以看课程目录、自测，或者用自己的话提问。独立 Codex 项目只收到与问题匹配的获准教材，飞书机器人引用原消息回复。
 
 ## 从 GitHub 安装
 
@@ -49,6 +49,83 @@ python3.14 -B plugin/mentor.py scope --mode allow_only --include "$HOME/工作" 
 - 扫描 Codex 的 sessions、archived_sessions 和 Claude Code 的 projects，支持 JSONL 和 Zstandard 压缩文件。索引可见问答、工具名及可识别的执行状态。跳过系统消息、推理、工具参数和原始输出。相同来源与会话 ID 只计一次，查询会合并重复命中。
 - 未改动文件跳过正文。追加写入校验旧前缀后只解析新记录。截断、替换、改写或变化的压缩文件按文件重建。删除或被排除的资料会从检索中清除。范围改变而同步尚未完成时，旧索引不会返回搜索结果。工作中的半行、异常格式或超长记录会隔离该文件，后续同步自动复查。
 - `coverage` 显示上次扫描。用 `sessions`、`covered`、`excluded_sessions`、`failed_sessions` 区分会话总数、覆盖、排除和失败。另看 `failed`（含无法识别元数据的文件）、`registry_unmatched`（登记库有记录但未发现同 ID 文件）、`scope_current`（本地规则是否已同步）。文件数可高于会话数。索引记录数包含工具执行信息。
+
+## 把工作经验整理成课程
+
+先完成一次私库同步。下方命令在教师电脑上运行。关于证据的输出仅供教师核对，不要粘贴到群里。示例使用虚构的图书借阅项目。公开仓库没有任何真实课程、会话、群配置或预先批准的版本。
+
+### 1. 确定这一批会话
+
+```sh
+python3.14 -B plugin/mentor.py knowledge scan
+python3.14 -B plugin/mentor.py knowledge report --batch BATCH
+python3.14 -B plugin/mentor.py knowledge find --batch BATCH --query '借阅 核实'
+python3.14 -B plugin/mentor.py knowledge inspect --batch BATCH --session SESSION
+```
+
+用扫描结果的 `batch` 替换 BATCH，用报告里的短会话标识替换 SESSION。扫描依据最近一次成功同步的索引，按宿主和原生会话标识去重。记录会话、文件、工作区、重复消息和候选依据的数量。问题、纠正、条件、异常、做法、验证与结果由本机规则初筛。空记录、纯问题和重复运行分组统计。标签只能帮助定位证据。
+
+`find` 在固定批次中找关键词，合并重复表述，最多展示十二条教师线索。`inspect` 按提问划分处理过程，优先展示有纠错和验证的部分。每条线索带 `ref`、角色和原始行号。请回到原轮次核实结论，区分当时建议、实际操作、失败原因、后续纠正与今天的规范。工具回执、子任务以及重复出现的说法都不能单独证明结论。
+
+### 2. 编写、编译与核对
+
+可请安装在教师端的 Mentor Skill 根据已授权的线索整理草稿。脚本会生成候选与空白模板，课程内容由教师或其授权的助手改编。不要在仓库中保存草稿。
+
+```sh
+umask 077
+python3.14 -B plugin/mentor.py knowledge template --batch BATCH > "$HOME/.agent-mentor/draft.private.json"
+```
+
+将草稿的 `lessons` 数组填入课程。每节课有唯一课号、章节、标题、常见问法、适用条件、误判、方法、验证、虚构例子、练习和答案。以下是一个数组元素，两个占位引用请替换为本批次的真实 `ref`。
+
+```json
+{
+  "code": "A01",
+  "module": "图书管理",
+  "title": "查到馆藏后怎样确认能否借阅",
+  "questions": ["有馆藏就能借吗", "同名书如何定位"],
+  "when": "同一书名有几份副本时。",
+  "mistake": "看到目录中有书就答应读者一定能借到。",
+  "method": "先匹配版次，再定位具体副本和架位。",
+  "check": "逐本检查借阅状态与实际位置。",
+  "example": "两本同名书中，一本已出借，另一本只供室内阅读。",
+  "exercise": "这两本中哪一本现在能带回家？",
+  "solution": "目前都不能。需要再查可外借的在架副本。",
+  "evidence": {"method": ["METHOD_REF"], "check": ["CHECK_REF"]}
+}
+```
+
+```sh
+python3.14 -B plugin/mentor.py knowledge build --file "$HOME/.agent-mentor/draft.private.json"
+python3.14 -B plugin/mentor.py knowledge status --edition EDITION
+python3.14 -B plugin/mentor.py knowledge trace --edition EDITION --lesson A01
+python3.14 -B plugin/mentor.py knowledge lookup --edition EDITION --query '有馆藏就能借吗'
+```
+
+用编译返回的 `edition` 替换 EDITION。编译核对整批可见消息、来源范围、私密模式及长段原话重合。方法需要主会话依据，验证需要主会话中的答复。子任务只能补充。编译器不判定一项主张是否正确，也不能代替对个人信息、传播权限和适用范围的审阅。
+
+教师可通过 `trace` 找回依据的宿主、会话和行号。`lookup` 只做本地检索，指定版本时仅检索该教材，省略版本时查当前批准的整门课程。教材与证据清单分别存放在私有目录下，编译本身不会改变群答疑。
+
+### 3. 绑定原有群或新建课堂
+
+首次绑定先按下方说明运行 `classroom`。已有群无需再次创建。新教材可以和原有的授课片段共存。
+
+```sh
+python3.14 -B plugin/mentor.py review --edition EDITION
+python3.14 -B plugin/mentor.py approve --edition EDITION --digest REVIEW_DIGEST
+python3.14 -B plugin/mentor.py knowledge status
+python3.14 -B plugin/mentor.py rehearse --query '有馆藏就能借吗'
+# 仅有持续回复授权时，重新绑定常驻服务
+python3.14 -B plugin/mentor.py service install --listen reply --interval 60
+```
+
+核实审阅输出中的群、全体成员、原片段、课文、问法、练习、答案与期限后，再使用审阅输出的 REVIEW_DIGEST 批准。它与 EDITION 不同。新版本替换上一版经验课，保留原有独立片段和期限。若要卸下经验课并保留已有片段，两步均使用 `--edition none` 并重新绑定。停用整个课程用 `revoke`。
+
+学员每次在群里真实 @ 机器人，发送「课程目录」「第1章」「A01」「A01 练习」「A01 答案」或直接提问。目录、单课和自测题与参考答案直接取自已批准课文，不调用模型。要点评自己的思路，可以提问「A01 我的答案是两本都可借，我只看了目录。这样对吗？」。课号让机器人定位同一道题，无需保存学员的多轮对话。请勿提交个人信息。
+
+自然问题依据中英文词项、常见问法和标题排序，最多给模型六段。未匹配时提示补充问题。群内引用只显示授课标题与课号。
+
+后续工作进入私库后不会自动公开。普通追加不改变旧依据。引用被改写、删除、移出范围或课程版本变化时会阻止按原批准继续发送。重新核实并编译、审阅、批准后再安装服务。撤销会停止使用，保留教师侧本地材料，不会撤回已经发出的群消息。
 
 ## 登录后常驻
 
